@@ -2,6 +2,8 @@ name: docker
 
 # Tag a release and the image follows it to Docker Hub. The manual run is for
 # publishing whatever is on a branch right now without minting a version.
+# auto-release.yml also starts it on each tag it pushes (`--ref vX.Y.Z`), which
+# publishes exactly as a pushed tag does.
 
 on:
   push:

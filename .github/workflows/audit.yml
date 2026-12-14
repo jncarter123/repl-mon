@@ -1,0 +1,66 @@
+name: audit
+
+# The safety net under the automatic updates. Once a day, after the morning's updates have
+# had time to merge, check the locked Composer and npm packages against the advisory
+# databases. A failure here means an advisory is still open: usually a fix that needs a
+# new major version, which is never merged automatically (Dependabot leaves that PR open).
+# That one needs a person.
+#
+# Deliberately not part of tests.yml: an unrelated advisory there would fail every PR,
+# including the update that fixes a different one, and automerge would stall.
+on:
+  schedule:
+    # 14:00 UTC is 8am Central in winter, 9am in summer.
+    - cron: '0 14 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+          tools: composer
+
+      - name: Composer
+        id: composer
+        continue-on-error: true
+        # --locked reads composer.lock alone: nothing is installed. Exit code bit 1 is a vulnerability; bit 2 is
+        # only an abandoned package, which is reported but not failed on.
+        run: |
+          set +e
+          composer audit --locked --no-interaction --format=plain
+          RC=$?
+          if (( RC & 1 )); then
+            echo "::error::composer audit found open advisories."
+            exit 1
+          fi
+
+      - name: npm
+        id: npm
+        continue-on-error: true
+        # --package-lock-only: from the lockfile, without installing. Runs even with
+        # `audit=false` in .npmrc, which only silences the audit during `npm install`.
+        run: |
+          if ! npm audit --package-lock-only; then
+            echo "::error::npm audit found open advisories."
+            exit 1
+          fi
+
+      - name: Result
+        # Both audits always run, so one failure does not hide the other.
+        if: steps.composer.outcome == 'failure' || steps.npm.outcome == 'failure'
+        run: |
+          echo "Open advisories: composer=${{ steps.composer.outcome }}, npm=${{ steps.npm.outcome }}."
+          echo "Check for an open Dependabot PR that is waiting on a major version."
+          exit 1
