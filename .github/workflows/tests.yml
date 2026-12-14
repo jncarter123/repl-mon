@@ -36,3 +36,58 @@ jobs:
 
       - name: Run CI Checks
         run: composer ci:check
+
+  automerge:
+    # Merges a Dependabot PR once the job above has passed: patch and minor updates,
+    # security fixes included. A major version, or an update whose type Dependabot does
+    # not report, is left open for a person.
+    #
+    # The merge uses this workflow's token, so it starts no further runs on main. The
+    # release is started explicitly at the end instead.
+    needs: [ci]
+    if: >-
+      (github.event_name == 'pull_request'
+        && github.actor == 'dependabot[bot]'
+        && github.event.pull_request.user.login == 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write # start auto-release.yml
+
+    steps:
+      - name: Read the update's metadata
+        id: meta
+        uses: dependabot/fetch-metadata@v2
+
+      - name: Decide
+        id: decide
+        env:
+          OK: ${{ contains(fromJSON('["version-update:semver-patch", "version-update:semver-minor"]'), steps.meta.outputs.update-type) }}
+        run: echo "merge=$OK" >> "$GITHUB_OUTPUT"
+
+      - name: Approve
+        # The record that the update passed and was accepted.
+        if: steps.decide.outputs.merge == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.html_url }}
+          TYPE: ${{ steps.meta.outputs.update-type }}
+        run: gh pr review "$PR" --approve --repo "$GITHUB_REPOSITORY" --body "Tests passed; ${TYPE#version-update:} update merged automatically."
+
+      - name: Merge
+        if: steps.decide.outputs.merge == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge "$PR" --squash --delete-branch --repo "$GITHUB_REPOSITORY"
+
+      - name: Release it
+        # Straight away rather than at auto-release.yml's daily run, so a security fix
+        # reaches an image within minutes. Several merges close together share a release:
+        # a run queued behind a running one picks up everything merged by then.
+        if: steps.decide.outputs.merge == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run auto-release.yml --repo "$GITHUB_REPOSITORY" --ref main
